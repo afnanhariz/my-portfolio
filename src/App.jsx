@@ -369,35 +369,44 @@ function App() {
 
   const [currentSlide, setCurrentSlide] = useState(0);
 
-  const [tmSlideIndex, setTmSlideIndex] = useState(0);
+const [tmSlideIndex, setTmSlideIndex] = useState(0);
   const [visibleCards, setVisibleCards] = useState(getVisibleCards);
-  const [maxScroll, setMaxScroll] = useState(0);
+  const [canFadeLeft, setCanFadeLeft] = useState(false);
+  const [canFadeRight, setCanFadeRight] = useState(true);
   const [hoverSide, setHoverSide] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [dragOffset, setDragOffset] = useState(0);
 
   const dragStartX = useRef(0);
+  const dragStartScrollLeft = useRef(0);
+  const dragStartIndex = useRef(0);
   const didDrag = useRef(false);
   const viewportRef = useRef(null);
   const trackRef = useRef(null);
 
   const maxTmIndex = Math.max(0, tmOnePhotos.length - visibleCards);
 
+  const syncGalleryScroll = (nextMaxIndex = maxTmIndex) => {
+    const el = viewportRef.current;
+    if (!el) return;
+
+    const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+    setCanFadeLeft(el.scrollLeft > 4);
+    setCanFadeRight(el.scrollLeft < maxScrollLeft - 4);
+
+    if (maxScrollLeft > 0 && nextMaxIndex > 0) {
+      const nextIdx = Math.round((el.scrollLeft / maxScrollLeft) * nextMaxIndex);
+      setTmSlideIndex(Math.min(nextMaxIndex, Math.max(0, nextIdx)));
+    } else {
+      setTmSlideIndex(0);
+    }
+  };
+
   useEffect(() => {
     const updateLayout = () => {
       const nextVisible = getVisibleCards();
-      setVisibleCards(nextVisible);
-
-      if (viewportRef.current && trackRef.current) {
-        const overflow = Math.max(
-          0,
-          trackRef.current.scrollWidth - viewportRef.current.clientWidth
-        );
-        setMaxScroll(overflow);
-      }
-
       const nextMax = Math.max(0, tmOnePhotos.length - nextVisible);
-      setTmSlideIndex((prev) => Math.min(prev, nextMax));
+      setVisibleCards(nextVisible);
+      syncGalleryScroll(nextMax);
     };
 
     updateLayout();
@@ -405,70 +414,91 @@ function App() {
     return () => window.removeEventListener("resize", updateLayout);
   }, []);
 
-  const slideTmPrev = () => setTmSlideIndex((prev) => Math.max(0, prev - 1));
-  const slideTmNext = () =>
-    setTmSlideIndex((prev) => Math.min(maxTmIndex, prev + 1));
+  const scrollToTmIndex = (index) => {
+    const el = viewportRef.current;
+    const track = trackRef.current;
+    if (!el || !track) return;
 
-  const currentShift =
-    maxTmIndex > 0 ? (tmSlideIndex / maxTmIndex) * maxScroll : 0;
+    const clamped = Math.max(0, Math.min(maxTmIndex, index));
+    const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+    const targetCard = track.children[clamped];
+    const targetLeft =
+      clamped >= maxTmIndex
+        ? maxScrollLeft
+        : targetCard
+        ? Math.min(targetCard.offsetLeft, maxScrollLeft)
+        : 0;
 
-  const handleGalleryMouseMove = (e) => {
+    el.scrollTo({ left: targetLeft, behavior: "smooth" });
+    setTmSlideIndex(clamped);
+  };
+
+  const handleGalleryPointerDown = (e) => {
+    // Let touch/pen devices use native browser finger swipe
+    if (e.pointerType !== "mouse" || e.button !== 0 || !viewportRef.current) return;
+    setIsDragging(true);
+    didDrag.current = false;
+    dragStartX.current = e.clientX;
+    dragStartScrollLeft.current = viewportRef.current.scrollLeft;
+    dragStartIndex.current = tmSlideIndex;
+  };
+
+  const handleGalleryPointerMove = (e) => {
+    if (e.pointerType !== "mouse") return;
     const rect = e.currentTarget.getBoundingClientRect();
     setHoverSide(e.clientX < rect.left + rect.width / 2 ? "left" : "right");
 
-    if (!isDragging) return;
+    if (!isDragging || !viewportRef.current) return;
     const delta = e.clientX - dragStartX.current;
     if (Math.abs(delta) > 6) {
       didDrag.current = true;
     }
-
-    const atStart = tmSlideIndex === 0 && delta > 0;
-    const atEnd = tmSlideIndex === maxTmIndex && delta < 0;
-    setDragOffset(atStart || atEnd ? delta * 0.25 : delta);
+    viewportRef.current.scrollLeft = dragStartScrollLeft.current - delta;
   };
 
-  const handleGalleryMouseDown = (e) => {
-    if (e.button !== 0) return;
-    setIsDragging(true);
-    didDrag.current = false;
-    dragStartX.current = e.clientX;
-    setDragOffset(0);
-  };
-
-  const handleGalleryMouseUp = (e) => {
-    if (!isDragging) return;
-    const delta = e.clientX - dragStartX.current;
+  const finishMouseDrag = (clientX, rect) => {
+    const delta = clientX - dragStartX.current;
     setIsDragging(false);
-    setDragOffset(0);
 
     if (didDrag.current) {
-      if (delta < -50) slideTmNext();
-      else if (delta > 50) slideTmPrev();
-    } else {
-      const rect = e.currentTarget.getBoundingClientRect();
-      if (e.clientX >= rect.left + rect.width / 2) {
-        slideTmNext();
+      if (delta < -50) {
+        scrollToTmIndex(Math.max(tmSlideIndex, dragStartIndex.current + 1));
+      } else if (delta > 50) {
+        scrollToTmIndex(Math.min(tmSlideIndex, dragStartIndex.current - 1));
       } else {
-        slideTmPrev();
+        scrollToTmIndex(dragStartIndex.current);
+      }
+    } else if (rect) {
+      if (clientX >= rect.left + rect.width / 2) {
+        scrollToTmIndex(dragStartIndex.current + 1);
+      } else {
+        scrollToTmIndex(dragStartIndex.current - 1);
       }
     }
   };
 
-  const handleGalleryMouseLeave = (e) => {
+  const handleGalleryPointerUp = (e) => {
+    if (!isDragging || e.pointerType !== "mouse") return;
+    finishMouseDrag(e.clientX, e.currentTarget.getBoundingClientRect());
+  };
+
+  const handleGalleryPointerLeave = (e) => {
+    if (e.pointerType !== "mouse") return;
     setHoverSide(null);
     if (isDragging) {
-      const delta = e.clientX - dragStartX.current;
-      if (delta < -50) slideTmNext();
-      else if (delta > 50) slideTmPrev();
-      setIsDragging(false);
-      setDragOffset(0);
+      finishMouseDrag(e.clientX, null);
     }
   };
 
+  const handleGalleryPointerCancel = () => {
+    setIsDragging(false);
+    setHoverSide(null);
+  };
+
   const nudgeClass =
-    !isDragging && hoverSide === "right" && tmSlideIndex < maxTmIndex
+    !isDragging && hoverSide === "right" && canFadeRight
       ? "nudge-right"
-      : !isDragging && hoverSide === "left" && tmSlideIndex > 0
+      : !isDragging && hoverSide === "left" && canFadeLeft
       ? "nudge-left"
       : "";
 
@@ -490,7 +520,6 @@ function App() {
             {profile.brandHandle}
           </a>
           <nav className="nav-menu">
-            <a href="#top">Home</a>
             <a href="#about">About</a>
             <a href="#experience">Experience</a>
             <a href="#projects">Projects</a>
@@ -607,40 +636,38 @@ function App() {
           </div>
 
           <div
-            ref={viewportRef}
-            className={`gallery-viewport ${
-              tmSlideIndex > 0 ? "fade-left" : ""
-            } ${tmSlideIndex < maxTmIndex ? "fade-right" : ""} ${nudgeClass} ${
-              isDragging ? "dragging" : ""
-            }`}
-            onMouseMove={handleGalleryMouseMove}
-            onMouseDown={handleGalleryMouseDown}
-            onMouseUp={handleGalleryMouseUp}
-            onMouseLeave={handleGalleryMouseLeave}
+            className={`gallery-shell ${canFadeLeft ? "fade-left" : ""} ${
+              canFadeRight ? "fade-right" : ""
+            } ${nudgeClass} ${isDragging ? "dragging" : ""}`}
           >
-            <div className="gallery-nudge-wrap">
-              <div
-                ref={trackRef}
-                className={`gallery-track ${isDragging ? "is-dragging" : ""}`}
-                style={{
-                  transform: `translateX(${-currentShift + dragOffset}px)`,
-                }}
-              >
-                {tmOnePhotos.map((photo, idx) => (
-                  <div key={idx} className="gallery-card">
-                    <div className="img-wrapper">
-                      <img
-                        src={photo.src}
-                        alt={photo.title}
-                        draggable={false}
-                      />
+            <div
+              ref={viewportRef}
+              className="gallery-viewport"
+              onScroll={() => syncGalleryScroll(maxTmIndex)}
+              onPointerDown={handleGalleryPointerDown}
+              onPointerMove={handleGalleryPointerMove}
+              onPointerUp={handleGalleryPointerUp}
+              onPointerCancel={handleGalleryPointerCancel}
+              onPointerLeave={handleGalleryPointerLeave}
+            >
+              <div className="gallery-nudge-wrap">
+                <div ref={trackRef} className="gallery-track">
+                  {tmOnePhotos.map((photo, idx) => (
+                    <div key={idx} className="gallery-card">
+                      <div className="img-wrapper">
+                        <img
+                          src={photo.src}
+                          alt={photo.title}
+                          draggable={false}
+                        />
+                      </div>
+                      <div className="gallery-info">
+                        <h4>{photo.title}</h4>
+                        <p>{photo.description}</p>
+                      </div>
                     </div>
-                    <div className="gallery-info">
-                      <h4>{photo.title}</h4>
-                      <p>{photo.description}</p>
-                    </div>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
             </div>
           </div>
@@ -663,7 +690,7 @@ function App() {
                   className={`gallery-dot ${
                     tmSlideIndex === idx ? "active" : ""
                   }`}
-                  onClick={() => setTmSlideIndex(idx)}
+                  onClick={() => scrollToTmIndex(idx)}
                 />
               ))}
             </div>
