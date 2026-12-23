@@ -15,7 +15,7 @@
 
   position: relative;
   overflow: hidden;
-  padding: 5.5rem 0;
+  padding: 3.25rem 0 3.75rem;
   border-top: 1px solid rgba(168, 85, 247, 0.16);
   font-family: var(--p-font);
   color: var(--p-text);

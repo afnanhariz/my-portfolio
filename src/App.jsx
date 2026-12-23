@@ -1,5 +1,5 @@
 import ProjectsSection from "./components/ProjectsSection";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback, memo } from "react";
 import {
   profile,
   aboutContent,
@@ -128,10 +128,304 @@ function DigitalIdCard({ portrait, name, shortName }) {
         className={`digital-id-shadow ${isSpinning ? "is-spinning" : ""}`}
         aria-hidden="true"
       />
-      
     </div>
   );
 }
+
+const TmOneSlider = memo(function TmOneSlider({ photos }) {
+  const shellRef = useRef(null);
+  const viewportRef = useRef(null);
+  const trackRef = useRef(null);
+  const rafRef = useRef(null);
+
+  const [maxIndex, setMaxIndex] = useState(() =>
+    Math.max(0, photos.length - getVisibleCards())
+  );
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  const maxIndexRef = useRef(maxIndex);
+  const activeIndexRef = useRef(0);
+  const dragRef = useRef({
+    active: false,
+    startX: 0,
+    startScrollLeft: 0,
+    startIndex: 0,
+    didDrag: false,
+  });
+
+  useEffect(() => {
+    maxIndexRef.current = maxIndex;
+  }, [maxIndex]);
+
+  useEffect(() => {
+    activeIndexRef.current = activeIndex;
+  }, [activeIndex]);
+
+  const syncScrollUI = useCallback(() => {
+    const shell = shellRef.current;
+    const el = viewportRef.current;
+    if (!shell || !el) return;
+
+    const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+    const currentMax = maxIndexRef.current;
+
+    // Update fade overlays via DOM classes so scrolling never triggers re-renders
+    shell.classList.toggle("fade-left", el.scrollLeft > 4);
+    shell.classList.toggle("fade-right", el.scrollLeft < maxScrollLeft - 4);
+
+    let nextIdx = 0;
+    if (maxScrollLeft > 0 && currentMax > 0) {
+      if (el.scrollLeft <= 2) {
+        nextIdx = 0;
+      } else if (el.scrollLeft >= maxScrollLeft - 2) {
+        nextIdx = currentMax;
+      } else {
+        nextIdx = Math.min(
+          currentMax,
+          Math.max(0, Math.round((el.scrollLeft / maxScrollLeft) * currentMax))
+        );
+      }
+    }
+
+    if (nextIdx !== activeIndexRef.current) {
+      activeIndexRef.current = nextIdx;
+      setActiveIndex(nextIdx);
+    }
+  }, []);
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+
+    const onScroll = () => {
+      if (rafRef.current !== null) return;
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        syncScrollUI();
+      });
+    };
+
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [syncScrollUI]);
+
+  useEffect(() => {
+    const updateLayout = () => {
+      const nextMax = Math.max(0, photos.length - getVisibleCards());
+      maxIndexRef.current = nextMax;
+      setMaxIndex((prev) => (prev === nextMax ? prev : nextMax));
+      syncScrollUI();
+    };
+
+    updateLayout();
+    window.addEventListener("resize", updateLayout);
+
+    let observer;
+    if (typeof ResizeObserver !== "undefined" && viewportRef.current) {
+      observer = new ResizeObserver(updateLayout);
+      observer.observe(viewportRef.current);
+    }
+
+    return () => {
+      window.removeEventListener("resize", updateLayout);
+      if (observer) observer.disconnect();
+    };
+  }, [photos.length, syncScrollUI]);
+
+  const scrollToIndex = useCallback((index) => {
+    const el = viewportRef.current;
+    const track = trackRef.current;
+    if (!el || !track) return;
+
+    const currentMax = maxIndexRef.current;
+    const clamped = Math.max(0, Math.min(currentMax, index));
+    const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+    const targetCard = track.children[clamped];
+    const targetLeft =
+      clamped >= currentMax
+        ? maxScrollLeft
+        : targetCard
+        ? Math.min(targetCard.offsetLeft, maxScrollLeft)
+        : 0;
+
+    activeIndexRef.current = clamped;
+    setActiveIndex(clamped);
+    el.scrollTo({ left: targetLeft, behavior: "smooth" });
+  }, []);
+
+  const clearNudge = useCallback(() => {
+    shellRef.current?.classList.remove("nudge-left", "nudge-right");
+  }, []);
+
+  const applyNudge = useCallback((clientX, rect) => {
+    const shell = shellRef.current;
+    if (!shell || dragRef.current.active || !rect) return;
+
+    const isRight = clientX >= rect.left + rect.width / 2;
+    shell.classList.toggle(
+      "nudge-right",
+      isRight && shell.classList.contains("fade-right")
+    );
+    shell.classList.toggle(
+      "nudge-left",
+      !isRight && shell.classList.contains("fade-left")
+    );
+  }, []);
+
+  const finishMouseDrag = useCallback(
+    (clientX, rect) => {
+      const drag = dragRef.current;
+      if (!drag.active) return;
+
+      const delta = clientX - drag.startX;
+      drag.active = false;
+      shellRef.current?.classList.remove("dragging");
+
+      if (drag.didDrag) {
+        if (delta < -50) {
+          scrollToIndex(Math.max(activeIndexRef.current, drag.startIndex + 1));
+        } else if (delta > 50) {
+          scrollToIndex(Math.min(activeIndexRef.current, drag.startIndex - 1));
+        } else {
+          scrollToIndex(drag.startIndex);
+        }
+      } else if (rect) {
+        if (clientX >= rect.left + rect.width / 2) {
+          scrollToIndex(drag.startIndex + 1);
+        } else {
+          scrollToIndex(drag.startIndex - 1);
+        }
+        applyNudge(clientX, rect);
+      }
+    },
+    [applyNudge, scrollToIndex]
+  );
+
+  const handlePointerDown = (e) => {
+    // Let touch/pen devices use pure native browser swiping
+    if (e.pointerType !== "mouse" || e.button !== 0 || !viewportRef.current) {
+      return;
+    }
+
+    dragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startScrollLeft: viewportRef.current.scrollLeft,
+      startIndex: activeIndexRef.current,
+      didDrag: false,
+    };
+
+    clearNudge();
+    shellRef.current?.classList.add("dragging");
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const handlePointerMove = (e) => {
+    if (e.pointerType !== "mouse" || !viewportRef.current) return;
+
+    const drag = dragRef.current;
+    if (!drag.active) {
+      applyNudge(e.clientX, e.currentTarget.getBoundingClientRect());
+      return;
+    }
+
+    const delta = e.clientX - drag.startX;
+    if (Math.abs(delta) > 6) {
+      drag.didDrag = true;
+    }
+    viewportRef.current.scrollLeft = drag.startScrollLeft - delta;
+  };
+
+  const handlePointerUp = (e) => {
+    if (e.pointerType !== "mouse" || !dragRef.current.active) return;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    finishMouseDrag(e.clientX, e.currentTarget.getBoundingClientRect());
+  };
+
+  const handlePointerLeave = (e) => {
+    if (e.pointerType !== "mouse") return;
+    if (!dragRef.current.active) {
+      clearNudge();
+    }
+  };
+
+  const handlePointerCancel = (e) => {
+    if (dragRef.current.active) {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      dragRef.current.active = false;
+      shellRef.current?.classList.remove("dragging");
+    }
+    clearNudge();
+  };
+
+  return (
+    <>
+      <div ref={shellRef} className="gallery-shell">
+        <div
+          ref={viewportRef}
+          className="gallery-viewport"
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          onPointerLeave={handlePointerLeave}
+        >
+          <div className="gallery-nudge-wrap">
+            <div ref={trackRef} className="gallery-track">
+              {photos.map((photo, idx) => (
+                <div key={photo.src || idx} className="gallery-card">
+                  <div className="img-wrapper">
+                    <img
+                      src={photo.src}
+                      alt={photo.title}
+                      loading={idx < 4 ? "eager" : "lazy"}
+                      decoding="async"
+                      draggable={false}
+                    />
+                  </div>
+                  <div className="gallery-info">
+                    <h4>{photo.title}</h4>
+                    <p>{photo.description}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {maxIndex > 0 && (
+        <div
+          className="gallery-dots"
+          role="tablist"
+          aria-label="Gallery slide position"
+        >
+          {Array.from({ length: maxIndex + 1 }).map((_, idx) => (
+            <button
+              key={idx}
+              type="button"
+              role="tab"
+              aria-selected={activeIndex === idx}
+              aria-label={`View gallery position ${idx + 1} of ${maxIndex + 1}`}
+              className={`gallery-dot ${activeIndex === idx ? "active" : ""}`}
+              onClick={() => scrollToIndex(idx)}
+            />
+          ))}
+        </div>
+      )}
+    </>
+  );
+});
 
 function ActivityCard({ item }) {
   const [imgFailed, setImgFailed] = useState(false);
@@ -145,6 +439,7 @@ function ActivityCard({ item }) {
             alt={item.title}
             className="activity-media-img"
             loading="lazy"
+            decoding="async"
             draggable={false}
             onError={() => setImgFailed(true)}
           />
@@ -187,6 +482,7 @@ function CertCard({ cert, onOpen }) {
               alt={`${cert.title} preview`}
               className="cert-media-img"
               loading="lazy"
+              decoding="async"
               onError={() => setImgFailed(true)}
             />
             <span className="cert-zoom-hint">
@@ -366,141 +662,7 @@ function CertLightbox({ cert, onClose }) {
 function App() {
   const [activeTab, setActiveTab] = useState("certificates");
   const [selectedCert, setSelectedCert] = useState(null);
-
   const [currentSlide, setCurrentSlide] = useState(0);
-
-const [tmSlideIndex, setTmSlideIndex] = useState(0);
-  const [visibleCards, setVisibleCards] = useState(getVisibleCards);
-  const [canFadeLeft, setCanFadeLeft] = useState(false);
-  const [canFadeRight, setCanFadeRight] = useState(true);
-  const [hoverSide, setHoverSide] = useState(null);
-  const [isDragging, setIsDragging] = useState(false);
-
-  const dragStartX = useRef(0);
-  const dragStartScrollLeft = useRef(0);
-  const dragStartIndex = useRef(0);
-  const didDrag = useRef(false);
-  const viewportRef = useRef(null);
-  const trackRef = useRef(null);
-
-  const maxTmIndex = Math.max(0, tmOnePhotos.length - visibleCards);
-
-  const syncGalleryScroll = (nextMaxIndex = maxTmIndex) => {
-    const el = viewportRef.current;
-    if (!el) return;
-
-    const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
-    setCanFadeLeft(el.scrollLeft > 4);
-    setCanFadeRight(el.scrollLeft < maxScrollLeft - 4);
-
-    if (maxScrollLeft > 0 && nextMaxIndex > 0) {
-      const nextIdx = Math.round((el.scrollLeft / maxScrollLeft) * nextMaxIndex);
-      setTmSlideIndex(Math.min(nextMaxIndex, Math.max(0, nextIdx)));
-    } else {
-      setTmSlideIndex(0);
-    }
-  };
-
-  useEffect(() => {
-    const updateLayout = () => {
-      const nextVisible = getVisibleCards();
-      const nextMax = Math.max(0, tmOnePhotos.length - nextVisible);
-      setVisibleCards(nextVisible);
-      syncGalleryScroll(nextMax);
-    };
-
-    updateLayout();
-    window.addEventListener("resize", updateLayout);
-    return () => window.removeEventListener("resize", updateLayout);
-  }, []);
-
-  const scrollToTmIndex = (index) => {
-    const el = viewportRef.current;
-    const track = trackRef.current;
-    if (!el || !track) return;
-
-    const clamped = Math.max(0, Math.min(maxTmIndex, index));
-    const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
-    const targetCard = track.children[clamped];
-    const targetLeft =
-      clamped >= maxTmIndex
-        ? maxScrollLeft
-        : targetCard
-        ? Math.min(targetCard.offsetLeft, maxScrollLeft)
-        : 0;
-
-    el.scrollTo({ left: targetLeft, behavior: "smooth" });
-    setTmSlideIndex(clamped);
-  };
-
-  const handleGalleryPointerDown = (e) => {
-    // Let touch/pen devices use native browser finger swipe
-    if (e.pointerType !== "mouse" || e.button !== 0 || !viewportRef.current) return;
-    setIsDragging(true);
-    didDrag.current = false;
-    dragStartX.current = e.clientX;
-    dragStartScrollLeft.current = viewportRef.current.scrollLeft;
-    dragStartIndex.current = tmSlideIndex;
-  };
-
-  const handleGalleryPointerMove = (e) => {
-    if (e.pointerType !== "mouse") return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    setHoverSide(e.clientX < rect.left + rect.width / 2 ? "left" : "right");
-
-    if (!isDragging || !viewportRef.current) return;
-    const delta = e.clientX - dragStartX.current;
-    if (Math.abs(delta) > 6) {
-      didDrag.current = true;
-    }
-    viewportRef.current.scrollLeft = dragStartScrollLeft.current - delta;
-  };
-
-  const finishMouseDrag = (clientX, rect) => {
-    const delta = clientX - dragStartX.current;
-    setIsDragging(false);
-
-    if (didDrag.current) {
-      if (delta < -50) {
-        scrollToTmIndex(Math.max(tmSlideIndex, dragStartIndex.current + 1));
-      } else if (delta > 50) {
-        scrollToTmIndex(Math.min(tmSlideIndex, dragStartIndex.current - 1));
-      } else {
-        scrollToTmIndex(dragStartIndex.current);
-      }
-    } else if (rect) {
-      if (clientX >= rect.left + rect.width / 2) {
-        scrollToTmIndex(dragStartIndex.current + 1);
-      } else {
-        scrollToTmIndex(dragStartIndex.current - 1);
-      }
-    }
-  };
-
-  const handleGalleryPointerUp = (e) => {
-    if (!isDragging || e.pointerType !== "mouse") return;
-    finishMouseDrag(e.clientX, e.currentTarget.getBoundingClientRect());
-  };
-
-  const handleGalleryPointerLeave = (e) => {
-    if (e.pointerType !== "mouse") return;
-    setHoverSide(null);
-    if (isDragging) {
-      finishMouseDrag(e.clientX, null);
-    }
-  };
-
-  const handleGalleryPointerCancel = () => {
-    setIsDragging(false);
-    setHoverSide(null);
-  };
-
-  const nudgeClass =
-    !isDragging && hoverSide === "right" && canFadeRight
-      ? "nudge-right"
-      : !isDragging && hoverSide === "left" && canFadeLeft
-      ? "nudge-left"
-      : "";
 
   useEffect(() => {
     if (aboutSlides.length <= 1) return;
@@ -582,6 +744,7 @@ const [tmSlideIndex, setTmSlideIndex] = useState(0);
 
       {/* About Section */}
       <section id="about" className="about-section">
+        <div className="grid-bg" aria-hidden="true" />
         <div className="container">
           <div className="section-header">
             <span className="sub-title">{aboutContent.eyebrow}</span>
@@ -625,6 +788,7 @@ const [tmSlideIndex, setTmSlideIndex] = useState(0);
 
       {/* Internship Experience Section */}
       <section id="experience" className="experience-section">
+        <div className="grid-bg" aria-hidden="true" />
         <div className="container">
           <div className="section-header">
             <span className="sub-title">EXPERIENCE</span>
@@ -635,66 +799,7 @@ const [tmSlideIndex, setTmSlideIndex] = useState(0);
             </p>
           </div>
 
-          <div
-            className={`gallery-shell ${canFadeLeft ? "fade-left" : ""} ${
-              canFadeRight ? "fade-right" : ""
-            } ${nudgeClass} ${isDragging ? "dragging" : ""}`}
-          >
-            <div
-              ref={viewportRef}
-              className="gallery-viewport"
-              onScroll={() => syncGalleryScroll(maxTmIndex)}
-              onPointerDown={handleGalleryPointerDown}
-              onPointerMove={handleGalleryPointerMove}
-              onPointerUp={handleGalleryPointerUp}
-              onPointerCancel={handleGalleryPointerCancel}
-              onPointerLeave={handleGalleryPointerLeave}
-            >
-              <div className="gallery-nudge-wrap">
-                <div ref={trackRef} className="gallery-track">
-                  {tmOnePhotos.map((photo, idx) => (
-                    <div key={idx} className="gallery-card">
-                      <div className="img-wrapper">
-                        <img
-                          src={photo.src}
-                          alt={photo.title}
-                          draggable={false}
-                        />
-                      </div>
-                      <div className="gallery-info">
-                        <h4>{photo.title}</h4>
-                        <p>{photo.description}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {maxTmIndex > 0 && (
-            <div
-              className="gallery-dots"
-              role="tablist"
-              aria-label="Gallery slide position"
-            >
-              {Array.from({ length: maxTmIndex + 1 }).map((_, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  role="tab"
-                  aria-selected={tmSlideIndex === idx}
-                  aria-label={`View gallery position ${idx + 1} of ${
-                    maxTmIndex + 1
-                  }`}
-                  className={`gallery-dot ${
-                    tmSlideIndex === idx ? "active" : ""
-                  }`}
-                  onClick={() => scrollToTmIndex(idx)}
-                />
-              ))}
-            </div>
-          )}
+          <TmOneSlider photos={tmOnePhotos} />
         </div>
       </section>
 
@@ -708,7 +813,8 @@ const [tmSlideIndex, setTmSlideIndex] = useState(0);
             <span className="sub-title">BEYOND THE CODE</span>
             <h2>Highlights</h2>
             <p className="section-desc">
-              Verified certificates, Core technical tools and  Student leadership involvement. 
+              Verified certificates, core technical tools, and student
+              leadership involvement.
             </p>
           </div>
 
